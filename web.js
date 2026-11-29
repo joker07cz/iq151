@@ -8,6 +8,7 @@ import { parseProgram } from './src/iq151_program.js';
 import { tapeToWav, wavToTape, cswToTape } from './src/iq151_tape.js';
 import { displayGeometry, rasterizeComposite } from './src/iq151_video.js';
 import { IqSound } from './src/iq151_sound.js';
+import { ASPECT_X, makeAspectMap, stretchImage } from './src/iq151_aspect.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('screen');
@@ -38,16 +39,23 @@ const scanCanvas = $('scanlines');
 const scanCtx = scanCanvas.getContext('2d');
 let crtK = 0, crtDpr = 0;
 
+// Poměr bodu 6:5: obraz se vodorovně roztáhne 1,2× (jako v Java emulátoru), každý
+// výstupní sloupec je vážený průměr zdrojových (src/iq151_aspect.js). Plátno má pak
+// šířku aspectWidth(srcW) a CSS ho natahuje celým násobkem k jako svisle.
+let aspect65 = false;
+let srcW = 256;                        // šířka obrazu z rasterizéru (256 / 512)
+
 function chooseScale(dpr) {
-  let avail;                           // dostupná velikost čtverce v CSS px
-  if (document.fullscreenElement === stage) avail = Math.min(innerWidth, innerHeight);
+  const ax = aspect65 ? ASPECT_X : 1;  // šířka obrazu = ax × výška
+  let avail;                           // dostupná výška obrazu v CSS px
+  if (document.fullscreenElement === stage) avail = Math.min(innerHeight, innerWidth / ax);
   else if (!NARROW_MQ.matches) avail = DESK_MAX_CSS;
   else {
     const cs = getComputedStyle(crt);
-    avail = crt.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    avail = (crt.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) / ax;
   }
   let k = Math.max(1, Math.floor(avail * dpr / SRC_LINES));
-  if (canvas.width > SRC_LINES && k > 1) k -= k % 2;   // 512 bodů na šířku → sudé k
+  if (srcW > SRC_LINES && k > 1) k -= k % 2;   // 512 bodů na šířku → sudé k
   return k;
 }
 
@@ -63,9 +71,9 @@ function drawScanlines() {
 function fitCrt() {
   const dpr = window.devicePixelRatio || 1;
   const k = chooseScale(dpr);
-  const css = (SRC_LINES * k / dpr) + 'px';
-  tube.style.width = css;
-  tube.style.height = css;
+  if (aspect65) sizeAspectCanvas(k);   // plátno přesně v device pixelech (viz níže)
+  tube.style.width = (aspect65 ? canvas.width / dpr : canvas.width * (srcW === 256 ? k : k / 2) / dpr) + 'px';
+  tube.style.height = (SRC_LINES * k / dpr) + 'px';
   if (k !== crtK || dpr !== crtDpr) {
     crtK = k;
     crtDpr = dpr;
@@ -186,12 +194,26 @@ const DISPLAY_COLORS = {
 };
 let displayColor = 'white';
 
-let frame;
+let frame, frameOut = null, aspectMap = null;
+// 6:5: šířka plátna = šířka obrazu v device pixelech (1,2 × 256·k), takže CSS neškáluje
+// vodorovně vůbec a váhy se počítají rovnou na výstupní pixely. Každý bod IQ tak má
+// 1,2·k pixelů (k=2: 2,4) s ostrými hranami a jedním přechodovým sloupcem — stejně jako
+// v Javě, která bod nejdřív zdvojí a pak váží 6:5. Svisle zůstává celé k přes CSS.
+function sizeAspectCanvas(k) {
+  if (!frame) return;
+  const outW = Math.round(SRC_LINES * k * ASPECT_X);
+  if (aspectMap && aspectMap.outW === outW && aspectMap.srcW === srcW) return;
+  aspectMap = makeAspectMap(srcW, outW);
+  canvas.width = outW; canvas.height = frame.height;
+  frameOut = ctx.createImageData(outW, frame.height);
+}
 function updateCanvas() {
   const g = displayGeometry(iq.video, Boolean(iq.grafik));
-  canvas.width = g.width; canvas.height = g.height;
+  srcW = g.width;
   frame = ctx.createImageData(g.width, g.height);
-  fitCrt();   // VIDEO 64 / GRAFIK mohou vyžadovat sudé měřítko
+  aspectMap = frameOut = null;
+  canvas.width = g.width; canvas.height = g.height;
+  fitCrt();   // v režimu 6:5 si plátno přestaví sizeAspectCanvas()   // VIDEO 64 / GRAFIK mohou vyžadovat sudé měřítko
 }
 createMachine();
 
@@ -204,7 +226,8 @@ let lastTime = performance.now();
 const h4 = n => n.toString(16).toUpperCase().padStart(4, '0');
 function draw() {
   rasterizeComposite(iq.vram, font, iq.video, iq.grafik, frame.data, DISPLAY_COLORS[displayColor]);
-  ctx.putImageData(frame, 0, 0);
+  if (aspectMap) { stretchImage(frame.data, frameOut.data, frame.height, aspectMap); ctx.putImageData(frameOut, 0, 0); }
+  else ctx.putImageData(frame, 0, 0);
 }
 // Turbo: dokud se točí páska, běží emulace v dávkách po 20 ms tak dlouho,
 // kolik snese snímek (TURBO_BUDGET_MS), nejvýš TURBO_MAX× rychleji. 12 minut
@@ -567,6 +590,21 @@ let scanPref = '1';
 try { scanPref = localStorage.getItem('iq151.scanlines') ?? '1'; } catch {}
 setScanlines(scanPref !== '0');
 scanBtn.onclick = () => setScanlines(crt.classList.contains('no-scanlines'));
+
+// --- poměr bodu 6:5 (volba se pamatuje) ---
+const aspectBox = $('aspect65');
+function setAspect65(on) {
+  aspect65 = on;
+  aspectBox.checked = on;
+  try { localStorage.setItem('iq151.aspect65', on ? '1' : '0'); } catch {}
+  updateCanvas();
+}
+{
+  let pref = '0';
+  try { pref = localStorage.getItem('iq151.aspect65') ?? '0'; } catch {}
+  setAspect65(pref === '1');
+}
+aspectBox.addEventListener('change', () => { setAspect65(aspectBox.checked); focusScreen(); });
 
 // --- celá obrazovka ---
 const fsBtn = $('fullscreen');

@@ -91,6 +91,8 @@
     padding: 9px 16px; font-family: inherit; font-size: 12px; letter-spacing: 1px; cursor: pointer;
   }
   #fullscreen:hover { background: #47503f; color: var(--brass); }
+  .aspect { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; letter-spacing: 1px; cursor: pointer; white-space: nowrap; }
+  .aspect input { accent-color: var(--brass); cursor: pointer; }
 
   /* ---- ovládací sloupec ---- */
   .rail {
@@ -277,6 +279,7 @@
     <!-- POD OBRAZOVKOU: celá obrazovka + stav -->
     <div class="under">
       <button id="fullscreen" type="button" title="Přepnout na celou obrazovku (nebo dvojklik na obraz)">⛶ Celá obrazovka</button>
+      <label class="aspect" title="Vodorovně roztáhne obraz 1,2× (bod 6:5, jako na skutečném monitoru)"><input type="checkbox" id="aspect65"> Poměr bodu 6:5</label>
       <span class="status"><span class="led" id="led"></span><span id="status">start…</span></span>
     </div>
 
