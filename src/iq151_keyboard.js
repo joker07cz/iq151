@@ -116,10 +116,18 @@ export class IQKeyboard {
     // ordinary ASCII symbol on non-US keyboards. Suppress its host modifier
     // signals *while a printable character is active*. The IQ 8255 still
     // receives the character's correct SH bit through PC4.
-    if (printable.length===0) {
-      this.ctrl ||= physicalCtrl;
-      this.fa ||= physicalAlt;
-    }
+    // CTRL se ale s tisknutelným znakem předává normálně (CTRL+C = přerušení,
+    // CTRL+O = semigrafika v BASICu); potlačí se jen u AltGr (Ctrl+Alt na
+    // Windows), kde ho hostitelský systém přidává sám.
+    const altGr=printable.some(e=>e.altGr);
+    if (!altGr) this.ctrl ||= physicalCtrl;
+    if (printable.length===0) this.fa ||= physicalAlt;
+  }
+  // Znak vznikl přes AltGr: hostitel hlásí AltGraph, nebo je zároveň Ctrl a Alt (Windows).
+  _altGr(event){
+    if(event.getModifierState?.('AltGraph'))return true;
+    const ctrl=!!event.ctrlKey || [...this.held.values()].some(k=>k.modifier==='ctrl');
+    return !!event.altKey && ctrl;
   }
   browserKey(event,down){
     // Keyup uses code rather than key because key changes when SHIFT is released.
@@ -144,7 +152,7 @@ export class IQKeyboard {
     if(mods[event.key])entry={modifier:mods[event.key]};
     else if(bareDigit){
       const [row,col,shift]=CHAR_MATRIX[event.code.slice(-1)];
-      entry={coord:[row,col],shift:!!shift,printable:true};
+      entry={coord:[row,col],shift:!!shift,printable:true,altGr:this._altGr(event)};
     }
     else if(event.key?.length===1 && Object.hasOwn(CHAR_MATRIX,event.key)){
       const [row,col,shift]=CHAR_MATRIX[event.key];
@@ -153,7 +161,7 @@ export class IQKeyboard {
       // use host SHIFT rather than host letter case (Caps Lock differs).
       const alphabetic = /^[A-Za-z]$/.test(event.key);
       const hostShift = !!event.shiftKey || [...this.held.values()].some(k => k.modifier === 'shift');
-      entry={coord:[row,col],shift:alphabetic ? hostShift : !!shift,printable:true};
+      entry={coord:[row,col],shift:alphabetic ? hostShift : !!shift,printable:true,altGr:this._altGr(event)};
     } else {
       // Nonprinting keys follow the original keyboard mapping, not ASCII.
       const special={Enter:10,Backspace:127};
