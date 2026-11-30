@@ -203,6 +203,19 @@ export class IQ151 {
     this.tapeOutFlush();
     return executed;
   }
+  // Zavolá podprogram (CALL addr) a nechá běžet čas i přerušení, dokud se
+  // nevrátí. Používá vícestupňový HEX zavaděč. Vrací false při překročení limitu.
+  callSubroutine(addr, maxMs = 30000) {
+    const cpu = this.cpu, sentinel = cpu.pc, sp = cpu.sp;
+    cpu.push(sentinel); cpu.pc = addr & 0xffff; cpu.halted = false;
+    const period = this.clockHz * this.irqPeriodMs / 1000;
+    for (let t = 0, limit = maxMs * this.clockHz / 1000; t < limit;) {
+      if (cpu.pc === sentinel && cpu.sp === sp) return true;
+      const c = cpu.step(); t += c; this.irqTstates += c;
+      if (this.irqTstates >= period) { this.irqTstates -= period; this.pic.request(6); this.irqCount++; }
+    }
+    return false;
+  }
   drainSound() { const l = this.soundLog; this.soundLog = []; return l; }
   runInstructions(count=1) {
     let tstates=0;

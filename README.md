@@ -13,6 +13,11 @@ v HEX + blokový BIN, jak je vyrábí Hexbin2WAV).
 
 URL: `?TAP=MESTO_IQ_G` (z `tapes/`, zkusí .csw a .wav), `?BIN=MESTO_IQ_G` (z `bins/`, zkusí .hex, .hexbin, .bin),
 sestava `?GRAFIK=1&MOD=none&VIDEO=64&RAM=64`.
+Požadavky programů na sestavu jsou v `bins/programs.json` (`grafik`, `video`, `ram`, `mod`, `mon`):
+`?BIN=hlipa4iq32` sám zapne GRAFIK a VIDEO 32; parametry v URL mají přednost. Při ručním nahrání
+programu z katalogu se požadavky vypíšou a chybějící se označí ⚠.
+Vícestupňový HEX (zavaděč + záznamy za EOF, prázdný záznam = CALL, FFFF = průběh) se přehraje
+na emulovaném CPU v pořadí souboru; start = poslední CALL (např. Hlípa: 0300 titulek, 03C9 hra).
 
 Testy: `node test/tape.mjs` (W → páska → WAV → L), `node test/program.mjs`.
 
