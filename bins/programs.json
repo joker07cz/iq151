@@ -1,0 +1,17 @@
+{
+  "_doc": "Katalog programů v bins/: klíč = název pro ?BIN= (bez přípony, nerozlišuje velikost písmen). needs = sestava, kterou program vyžaduje: grafik true/false, video 32|64, ram 32|64, mod none|basic6|basicg, mon v86|v84|dis. Co v needs chybí, na tom nezáleží. Parametry v URL mají přednost.",
+  "MESTO_IQ_G": {
+    "title": "Město robotů",
+    "needs": { "grafik": true }
+  },
+  "MESTO_IQ_G_turbo": {
+    "file": "MESTO_IQ_G_turbo.hexbin",
+    "title": "Město robotů (turbo)",
+    "needs": { "grafik": true }
+  },
+  "hlipa4iq32": {
+    "file": "hlipa4iq32.hex",
+    "title": "Hlípa",
+    "needs": { "grafik": true, "video": 32 }
+  }
+}

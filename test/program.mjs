@@ -35,4 +35,28 @@ assert.equal(bb.p.kind,'BIN');assert.match(bb.text,/Vyber rezim zobrazeni/,'Měs
 const raw=parseProgram('x.bin',new Uint8Array([0x3e,0x5a,0x32,0x00,0x21,0x76]),0x2000);
 assert.equal(raw.raw,true);assert.equal(raw.entry,0x2000);assert.equal(raw.bytes[0][0],0x2000);
 assert.throws(()=>parseProgram('x.hexbin',new Uint8Array([0x3a,0x30])),/HEX/);
+// Vícestupňový HEX (Hlípa): zavaděč 0100 + data za EOF; volání 0300 (titulek,
+// přesun dekompresoru na 7E00) se provede při nahrávání, start = call 03C9.
+{
+  const iq=new IQ151({grafik:true});iq.loadMonitor(monitor);
+  for(let i=0;i<100;i++)iq.advanceWallTime(20);
+  const p=parseProgram('hlipa4iq32.hex',bytes('../bins/hlipa4iq32.hex'));
+  assert.equal(p.stages,2);assert.equal(p.entry,0x3c9);assert.equal(p.explicitEntry,true);
+  assert.deepEqual(p.steps.filter(s=>s.call!==undefined).map(s=>s.call),[0x300],'0300 se zavolá, 03C9 je start');
+  installIntelHex(iq,p);
+  assert.equal(iq.memRead(0x7e00),iq.memRead(0x3d0),'0300 přesunul dekompresor na 7E00');
+  iq.cpu.pc=p.entry;const pages=new Set();
+  for(let i=0;i<300;i++){iq.advanceWallTime(20);pages.add(iq.cpu.pc>>8);}
+  assert.ok(![...pages].some(x=>x<3||x>=0xf0),'hra neskončí v zavaděči ani v monitoru');
+  assert.ok(iq.grafik.vram.some(b=>b),'Hlípa kreslí do GRAFIKu');
+}
+// Katalog požadavků na sestavu pro ?BIN=
+{
+  const cat=JSON.parse(fs.readFileSync(new URL('../bins/programs.json',import.meta.url)));
+  for(const [k,e] of Object.entries(cat)) if(!k.startsWith('_')){
+    const f=e.file||`${k}.hex`;assert.ok(fs.existsSync(new URL(`../bins/${f}`,import.meta.url)),`katalog: chybí bins/${f}`);
+  }
+  assert.deepEqual(cat.hlipa4iq32.needs,{grafik:true,video:32});
+}
+console.log('PASS: vícestupňový HEX — Hlípa startuje od 03C9, katalog bins/programs.json');
 console.log('PASS: HEX / HEXBIN / blokový BIN / prostý BIN — Město robotů startuje od 1200');

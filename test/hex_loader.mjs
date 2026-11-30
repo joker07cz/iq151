@@ -44,6 +44,14 @@ assert.equal(ep.entry,0x1234);assert.equal(ep.explicitEntry,true);assert.equal(e
 const mapAsReadOnly=new IQ151({video:'VIDEO32'});mapAsReadOnly.loadBasic6(new Uint8Array(8192));
 const basicCollision=parseIntelHex([record(0xc800,0,[0x55]),record(0,1,[])].join('\n'));
 assert.throws(()=>installIntelHex(mapAsReadOnly,basicCollision),/non-writable RAM/);
+// CP/M ^Z / NUL padding and trailing text after EOF are ignored; records are not.
+const tiny=[record(0x4000,0,[0x42]),record(0,1,[])].join('\n')+'\n';
+assert.equal(parseIntelHex(tiny+'\x1a'.repeat(127)).size,1);
+assert.equal(parseIntelHex(tiny+'\0'.repeat(64)).size,1);
+assert.equal(parseIntelHex(tiny+'; comment\n').size,1);
+// Vícestupňový HEX (zavaděč + data za EOF, prázdný záznam = call): start = poslední call.
+const staged=parseIntelHex(tiny+[record(0x5000,0,[1,2]),record(0xffff,0,[]),record(0x5001,0,[]),record(0,1,[])].join('\n'));
+assert.equal(staged.stages,2);assert.equal(staged.size,3);assert.equal(staged.entry,0x5001);assert.equal(staged.explicitEntry,true);
 
 // End-to-end smoke test: real Intel 8080 executes the first JMP and then the
 // game's own loader at 5000h. No ROM shortcuts or hand-coded 'Invaders' code.

@@ -3,7 +3,7 @@
 // sloupec (video → grafika → modul → média → tlačítka → obraz), pod obrazovkou
 // celá obrazovka + stav, dole oddělovač.
 import { IQ151 } from './src/iq151.js';
-import { installIntelHex } from './src/intel_hex.js';
+import { installIntelHex, installIntelHexPaced } from './src/intel_hex.js';
 import { parseProgram } from './src/iq151_program.js';
 import { tapeToWav, wavToTape, cswToTape } from './src/iq151_tape.js';
 import { displayGeometry, rasterizeComposite } from './src/iq151_video.js';
@@ -306,6 +306,67 @@ hexFile.addEventListener('change', async () => {
   const file = hexFile.files?.[0]; hexFile.value = '';
   if (file) selectProgram(file.name, new Uint8Array(await file.arrayBuffer()));
 });
+// --- katalog programů (bins/programs.json): jakou sestavu IQ program vyžaduje ---
+let programCatalog = {};
+const catalogReady = fetch('bins/programs.json')
+  .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+  .then(c => { programCatalog = c; })
+  .catch(e => { console.warn('bins/programs.json:', e); return e; });
+function catalogEntry(name) {
+  const base = name.replace(/\.[A-Za-z0-9]+$/, '').toLowerCase(), file = name.toLowerCase();
+  for (const [key, e] of Object.entries(programCatalog)) {
+    if (key.startsWith('_')) continue;
+    if (key.toLowerCase() === base || (e.file || '').toLowerCase() === file) return { key, ...e };
+  }
+  return null;
+}
+// Sestava v jednotném tvaru selektorů; hodnoty mohou přijít z URL (text) i z katalogu.
+function normalizeNeeds(n = {}) {
+  const out = {};
+  if (n.grafik != null) out.grafik = /^(1|ano|yes|true|grafik)$/i.test(String(n.grafik)) ? 'grafik' : 'none';
+  if (n.video != null) out.video = /64/.test(String(n.video)) ? 'VIDEO64' : 'VIDEO32';
+  if (n.ram != null) out.ram = /64/.test(String(n.ram)) ? '64' : '32';
+  if (n.mod != null) {
+    out.mod = { none: 'none', monitor: 'none', basic6: 'basic6', basicg: 'basicg' }[String(n.mod).toLowerCase()];
+    if (!out.mod) throw new Error(`neznámý modul ${n.mod} (none, basic6, basicg)`);
+  }
+  if (n.mon != null) {
+    out.mon = { v86: 'std', std: 'std', v84: 'v84', dis: 'dis' }[String(n.mon).toLowerCase()];
+    if (!out.mon) throw new Error(`neznámý monitor ${n.mon} (v86, v84, dis)`);
+  }
+  return out;
+}
+const NEED_LABEL = {
+  grafik: v => v === 'grafik' ? 'GRAFIK' : 'bez GRAFIKu', video: v => v.replace('VIDEO', 'VIDEO '),
+  ram: v => `RAM ${v} kB`, mod: v => ({ none: 'bez modulu', basic6: 'BASIC 6', basicg: 'BASIC G' })[v],
+  mon: v => `monitor ${({ std: 'v86', v84: 'v84', dis: 'DIS' })[v]}`,
+};
+const needsText = n => Object.entries(n).map(([k, v]) => NEED_LABEL[k](v)).join(', ');
+function currentConfig() {
+  return { grafik: grafikSelector.value, video: videoSelector.value, ram: ramSelector.value,
+           mod: moduleSelector.value, mon: monitorId };
+}
+function missingNeeds(n) {
+  const cur = currentConfig();
+  return Object.fromEntries(Object.entries(n).filter(([k, v]) => cur[k] !== v));
+}
+async function applyNeeds(n) {
+  if (n.mon && n.mon !== monitorId) await useMonitor(await load('./roms/' + MONITORS[n.mon]), n.mon);
+  if (n.video) videoSelector.set(n.video);
+  if (n.grafik) grafikSelector.set(n.grafik);
+  if (n.ram) ramSelector.set(n.ram);
+  if (n.mod) moduleSelector.set(n.mod);
+}
+function requirementsInfo(name) {
+  const e = catalogEntry(name);
+  if (!e?.needs) return '';
+  const needs = normalizeNeeds(e.needs), miss = missingNeeds(needs);
+  const title = e.title ? `${e.title} — ` : '';
+  return Object.keys(miss).length
+    ? ` ${title}vyžaduje: ${needsText(needs)}. ⚠ Nastav: ${needsText(miss)}.`
+    : ` ${title}vyžaduje: ${needsText(needs)} ✓.`;
+}
+
 function describe(p) {
   const ranges = p.ranges.map(r => `${h4(r.start)}–${h4(r.end)}`).join(', ');
   const how = p.raw ? ' (prostý BIN: nahraje se od adresy START)'
@@ -319,14 +380,28 @@ function selectProgram(name, data) {
     const parsed = parseProgram(name, data);
     selectedHex = parsed; selectedFile = { name, data };
     hexEntry.value = h4(parsed.entry);
-    hexInfo(describe(parsed));
+    hexInfo(describe(parsed) + requirementsInfo(name));
     hexName.classList.add('set');
     hexRun.disabled = false;
     return true;
   } catch (e) { hexInfo(`Chybný program: ${e.message}`); return false; }
 }
-function runProgram() {
-  if (!selectedHex) return false;
+// Vícestupňový HEX: po volání zavaděče (titulní obrázek) nech IQ běžet a obraz
+// zobrazený — na skutečném stroji se mezitím z pásky nahrává zbytek programu.
+// Libovolná klávesa čekání zkrátí; během něj klávesy do IQ nejdou.
+const LOADER_PAUSE_MS = 2000;
+let programLoading = false;
+function loaderPause(addr) {
+  setPaused(false);
+  hexInfo(`Nahrávám… (zavaděč zavolal ${h4(addr)}h; klávesa = přeskočit)`);
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(t); window.removeEventListener('keydown', done, true); resolve(); };
+    const t = setTimeout(done, LOADER_PAUSE_MS);
+    window.addEventListener('keydown', done, true);
+  });
+}
+async function runProgram() {
+  if (!selectedHex || programLoading) return false;
   const raw = hexEntry.value.trim();
   if (!/^[0-9a-fA-F]{1,4}$/.test(raw)) { hexInfo('Adresa START musí být 1–4 hexadecimální číslice.'); return false; }
   const entry = parseInt(raw, 16);
@@ -336,7 +411,13 @@ function runProgram() {
     if (!prog.bytes.some(([a]) => a === entry)) {
       hexInfo(`Start ${h4(entry)}h neleží v nahraném programu. Vyber adresu uvnitř programu.`); return false;
     }
-    const loaded = installIntelHex(iq, prog);
+    const staged = prog.steps?.some(s => s.call !== undefined);
+    let loaded;
+    if (staged) {
+      programLoading = true;
+      try { loaded = await installIntelHexPaced(iq, prog, loaderPause); }
+      finally { programLoading = false; }
+    } else loaded = installIntelHex(iq, prog);
     iq.cpu.pc = entry;
     iq.cpu.halted = false;
     iq.keyboard.reset();
@@ -529,6 +610,7 @@ const keyLog = [];
 function handleKey(e, down) {
   // Do not steal text-entry keys from HEX entry and other browser controls.
   if (e.target?.closest?.('input, textarea, select, button')) return;
+  if (programLoading) { e.preventDefault(); return; }
   const handled = iq.setBrowserKey(e, down);
   if (keyDebug) {
     keyLog.push(`${down ? 'DOWN' : 'UP  '} key=${JSON.stringify(e.key)} code=${e.code} shift=${+e.shiftKey} alt=${+e.altKey} ctrl=${+e.ctrlKey} handled=${+handled} IQ_SH=${+iq.keyboard.shift} IQ_FA=${+iq.keyboard.fa}`);
@@ -552,6 +634,8 @@ tick();
 //    ?TAP=MESTO_IQ_G       kazeta z tapes/ (zkusí .csw, .wav); vloží se,
 //                          pak v MONITORu L, Enter a ▶
 //    ?GRAFIK=1  ?MOD=none|basic6|basicg  ?VIDEO=64  ?RAM=64  ?MON=v86|v84|dis   sestava stroje
+//  Sestavu, kterou program z ?BIN= potřebuje, nastaví sám podle bins/programs.json;
+//  parametry sestavy v URL mají přednost před katalogem.
 //  Názvy parametrů nerozlišují velikost písmen.
 // ----------------------------------------------------------------------------
 function urlParam(name) {
@@ -577,18 +661,15 @@ const waitMs = ms => new Promise(r => setTimeout(r, ms));
     if (tap && !safeName(tap)) throw new Error(`neplatný název TAP: ${tap}`);
     const prog = bin ? await fetchMedia('bins', bin, ['hex', 'hexbin', 'bin']) : null;
     const cass = tap ? await fetchMedia('tapes', tap, ['csw', 'wav']) : null;
-    if (mon) {
-      const id = { v86: 'std', std: 'std', v84: 'v84', dis: 'dis' }[mon.toLowerCase()];
-      if (!id) throw new Error(`neznámý monitor ${mon} (v86, v84, dis)`);
-      if (id !== monitorId) await useMonitor(await load('./roms/' + MONITORS[id]), id);
-    }
-    if (video) videoSelector.set(/64/.test(video) ? 'VIDEO64' : 'VIDEO32');
-    if (grafik) grafikSelector.set(/^(1|ano|yes|true|grafik)$/i.test(grafik) ? 'grafik' : 'none');
-    if (ram) ramSelector.set(/64/.test(ram) ? '64' : '32');
-    if (mod) moduleSelector.set({ none: 'none', monitor: 'none', basic6: 'basic6', basicg: 'basicg' }[mod.toLowerCase()] ?? moduleSelector.value);
+    const catalogError = await catalogReady;
+    const catalogWarn = prog && catalogError ? `⚠ nelze načíst bins/programs.json (${catalogError.message}) — sestavu zadej v URL, např. &GRAFIK=1. ` : '';
+    const entry = prog ? catalogEntry(prog.file) : null;
+    console.info('?BIN katalog:', entry);
+    const fromUrl = Object.fromEntries(Object.entries({ grafik, video, ram, mod, mon }).filter(([, v]) => v != null && v !== ''));
+    await applyNeeds({ ...normalizeNeeds(entry?.needs), ...normalizeNeeds(fromUrl) });
     if (cass) await insertTape(cass.file, cass.data);
     if (prog && selectProgram(prog.file, prog.data)) {
-      hexInfo(`Čekám na start monitoru, pak spustím ${prog.file}…`);
+      hexInfo(`${catalogWarn}Čekám na start monitoru, pak spustím ${prog.file}…`);
       await waitMs(2000);
       runProgram();
     }
